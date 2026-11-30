@@ -571,6 +571,8 @@ class MiniSom(object):
     def pca_weights_init(self, data):
         """Initializes the weights to span the first two principal components.
 
+        The data must contain at least two samples and two features.
+
         This initialization doesn't depend on random processes and
         makes the training process converge faster.
 
@@ -579,6 +581,9 @@ class MiniSom(object):
         """
         if self._input_len == 1:
             msg = 'The data needs at least 2 features for pca initialization'
+            raise ValueError(msg)
+        if len(data) < 2:
+            msg = 'The data needs at least 2 samples for pca initialization'
             raise ValueError(msg)
         self._check_input_len(data)
         if len(self._neigx) == 1 or len(self._neigy) == 1:
@@ -1395,6 +1400,13 @@ class TestMinisom(unittest.TestCase):
                           [[0.5, 1.91421356],
                            [-0.91421356,  0.5]]])
         assert_array_almost_equal(som._weights, expected)
+
+    def test_pca_weights_init_requires_two_samples(self):
+        som = MiniSom(2, 2, 2, random_seed=1)
+        for data in (zeros((0, 2)), array([[1., 2.]])):
+            with self.subTest(samples=len(data)):
+                with self.assertRaisesRegex(ValueError, 'at least 2 samples'):
+                    som.pca_weights_init(data)
 
     def test_distance_map(self):
         som = MiniSom(2, 2, 2, random_seed=1)
