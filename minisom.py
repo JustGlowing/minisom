@@ -3,7 +3,7 @@ from numpy import (array, unravel_index, nditer, linalg, random, subtract, max,
                    logical_and, mean, cov, argsort, linspace, float64,
                    einsum, prod, nan, sqrt, hstack, diff, argmin, multiply,
                    nanmean, nansum, tile, array_equal, isclose, maximum,
-                   zeros_like, where, newaxis, absolute, finfo)
+                   zeros_like, where, newaxis, absolute, finfo, isfinite)
 from numpy.linalg import norm
 from collections import defaultdict, Counter
 from warnings import warn
@@ -14,6 +14,7 @@ import pickle
 import os
 
 # for unit tests
+from numpy import errstate
 from numpy.testing import assert_almost_equal, assert_array_almost_equal
 from numpy.testing import assert_array_equal
 import unittest
@@ -975,16 +976,23 @@ class MiniSom(object):
         # Recompute pairs where subtracting the dot product from the squared
         # norms could lose half the significant digits. Bound the temporary
         # mask so a large batch never needs a 3D difference.
-        epsilon = finfo(float64).eps
-        roundoff = 2 * (input_data.shape[1] + 3) * epsilon
-        relative_precision = sqrt(epsilon)
-        data_bound, weight_bound = roundoff * data_sq, roundoff * weights_sq
+        precision = finfo(float64)
+        rounding_terms = input_data.shape[1] + 3
+        roundoff = 2 * rounding_terms * precision.eps
+        relative_precision = sqrt(precision.eps)
+        # Products below the normal range also incur absolute rounding error.
+        underflow_error = 4 * rounding_terms * precision.smallest_subnormal
+        data_bound = roundoff * data_sq + underflow_error
+        weight_bound = roundoff * weights_sq
         rows_per_block = 65536 // len(weights_flat) or 1
         for start in range(0, len(input_data), rows_per_block):
             stop = start + rows_per_block
             block = distances_sq[start:stop]
             bound = data_bound[start:stop, newaxis] + weight_bound
             uncertain = block < bound / relative_precision
+            # A non-finite Gram result can also hide the nearest neighbours
+            # when selecting candidates, so recompute that entire row.
+            uncertain |= ~isfinite(block).all(axis=1)[:, newaxis]
             if len(weights_flat) > 1:
                 # Distance bounds that overlap can change the winner or the
                 # two nearest neighbours even when neither distance is zero.
@@ -1004,7 +1012,9 @@ class MiniSom(object):
                 mask = uncertain[row]
                 difference = weights_flat[mask]
                 difference -= input_data[start + row]
-                block[row, mask] = einsum('ij,ij->i', difference, difference)
+                # Square and sum in the same order as the activation norm.
+                difference *= difference
+                block[row, mask] = difference.sum(axis=1)
 
         maximum(0, distances_sq, out=distances_sq)
         return sqrt(distances_sq, out=distances_sq)
@@ -1304,6 +1314,37 @@ class TestMinisom(unittest.TestCase):
         assert som.topographic_error([sample]) == 1.
         assert_array_almost_equal(som._distance_from_weights([sample]),
                                   [som.activate(sample).ravel()])
+
+    def test_batch_euclidean_recovers_from_overflow(self):
+        som = MiniSom(1, 4, 1, random_seed=1)
+        data = array([[0.], [1.e200], [-1.e200], [1.e199]])
+        som._weights[0] = data
+
+        # Some nonzero distances are too large to square in float64.
+        with errstate(over='ignore', invalid='ignore'):
+            expected = [som.activate(sample).ravel() for sample in data]
+            assert_array_equal(som._distance_from_weights(data), expected)
+            assert_array_equal(som.quantization(data), data)
+            assert som.quantization_error(data) == 0.
+
+    def test_batch_euclidean_matches_activation_rounding_for_near_ties(self):
+        som = MiniSom(1, 2, 3, random_seed=1)
+        som._weights[0] = [[.6, .1, 1.2], [1.2, .6, .10000000000000002]]
+        sample = zeros(3)
+        assert_array_equal(som._distance_from_weights([sample])[0],
+                           som.activate(sample).ravel())
+        assert_array_equal(som.quantization([sample]),
+                           [som._weights[som.winner(sample)]])
+
+    def test_batch_euclidean_recovers_from_underflow(self):
+        som = MiniSom(1, 2, 1, random_seed=1)
+        scale = 1.e-162
+        som._weights[0, :, 0] = [scale, 2 * scale]
+        sample = array([3 * scale])
+        assert_array_equal(som._distance_from_weights([sample])[0],
+                           som.activate(sample).ravel())
+        assert_array_equal(som.quantization([sample]),
+                           [som._weights[som.winner(sample)]])
 
     def test_quantization_error(self):
         assert self.som.quantization_error([[5], [2]]) == 0.0
