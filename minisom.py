@@ -1002,7 +1002,8 @@ class MiniSom(object):
                 uncertain |= could_be_top_two & ambiguous[:, newaxis]
             for row in where(uncertain.any(axis=1))[0]:
                 mask = uncertain[row]
-                difference = weights_flat[mask] - input_data[start + row]
+                difference = weights_flat[mask]
+                difference -= input_data[start + row]
                 block[row, mask] = einsum('ij,ij->i', difference, difference)
 
         maximum(0, distances_sq, out=distances_sq)
@@ -1277,6 +1278,7 @@ class TestMinisom(unittest.TestCase):
         origin = array([1.e9, -1.e9])
         som._weights[0, 0] = 0.
         som._weights[0, 1:] = origin + array([[0., 0.], [3., 0.], [1., 0.]])
+        weights_before = som._weights.copy()
         data = origin + array([[1., 0.], [3., 0.], [1., 2.]])
         expected = [som.activate(sample).ravel().copy() for sample in data]
         assert_array_almost_equal(som._distance_from_weights(data), expected)
@@ -1288,6 +1290,7 @@ class TestMinisom(unittest.TestCase):
         batch[-len(data):] = data
         assert_array_almost_equal(
             som._distance_from_weights(batch)[-len(data):], expected)
+        assert_array_equal(som._weights, weights_before)
 
     def test_batch_euclidean_ranks_nearly_equal_nonzero_distances(self):
         som = MiniSom(1, 5, 2, random_seed=1)
