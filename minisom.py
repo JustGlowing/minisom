@@ -3,7 +3,7 @@ from numpy import (array, unravel_index, nditer, linalg, random, subtract, max,
                    logical_and, mean, cov, argsort, linspace, float64,
                    einsum, prod, nan, sqrt, hstack, diff, argmin, multiply,
                    nanmean, nansum, tile, array_equal, isclose, maximum,
-                   zeros_like, where, newaxis, absolute)
+                   zeros_like, where, newaxis, absolute, finfo)
 from numpy.linalg import norm
 from collections import defaultdict, Counter
 from warnings import warn
@@ -952,15 +952,61 @@ class MiniSom(object):
                           for x in array(data)])
         input_data = array(data, dtype=float64)
         weights_flat = self._weights.reshape(-1, self._weights.shape[2])
-        input_data_sq = power(input_data, 2).sum(axis=1, keepdims=True)
-        weights_flat_sq = power(weights_flat, 2).sum(axis=1, keepdims=True)
-        cross_term = dot(input_data, weights_flat.T)
-        # this subtracs nearly equal, relatively large terms to get a small
-        # residual and can be affected by rounding errors. Clipping negative
-        # values using maximum mitigates this issue.
-        return sqrt(
-            maximum(0, -2 * cross_term + input_data_sq + weights_flat_sq.T)
-        )
+        weights_flat = weights_flat.astype(float64, copy=False)
+        if len(weights_flat) == 0:
+            return zeros((len(input_data), 0))
+
+        metric_data, metric_weights = input_data, weights_flat
+        weights_sq = einsum('ij,ij->i', weights_flat, weights_flat)
+        # Remove a common offset when it substantially reduces the norms.
+        center = mean(weights_flat, axis=0)
+        centered_weights = weights_flat - center
+        centered_sq = einsum('ij,ij->i', centered_weights, centered_weights)
+        if centered_sq.max() < weights_sq.max() / 4:
+            metric_data, metric_weights = input_data - center, centered_weights
+            weights_sq = centered_sq
+
+        data_sq = einsum('ij,ij->i', metric_data, metric_data)
+        distances_sq = dot(metric_data, metric_weights.T)
+        distances_sq *= -2
+        distances_sq += data_sq[:, newaxis]
+        distances_sq += weights_sq
+
+        # Recompute pairs where subtracting the dot product from the squared
+        # norms could lose half the significant digits. Bound the temporary
+        # mask so a large batch never needs a 3D difference.
+        epsilon = finfo(float64).eps
+        roundoff = 2 * (input_data.shape[1] + 3) * epsilon
+        relative_precision = sqrt(epsilon)
+        data_bound, weight_bound = roundoff * data_sq, roundoff * weights_sq
+        rows_per_block = 65536 // len(weights_flat) or 1
+        for start in range(0, len(input_data), rows_per_block):
+            stop = start + rows_per_block
+            block = distances_sq[start:stop]
+            bound = data_bound[start:stop, newaxis] + weight_bound
+            uncertain = block < bound / relative_precision
+            if len(weights_flat) > 1:
+                # Distance bounds that overlap can change the winner or the
+                # two nearest neighbours even when neither distance is zero.
+                upper = block + bound
+                rows = arange(len(block))
+                nearest = upper.argmin(axis=1)
+                lowest_upper = upper[rows, nearest]
+                upper[rows, nearest] = float('inf')
+                second_upper = upper.min(axis=1)
+                lower = subtract(block, bound, out=upper)
+                could_win = lower <= lowest_upper[:, newaxis]
+                could_be_top_two = lower <= second_upper[:, newaxis]
+                ambiguous = ((could_win.sum(axis=1) > 1) |
+                             (could_be_top_two.sum(axis=1) > 2))
+                uncertain |= could_be_top_two & ambiguous[:, newaxis]
+            for row in where(uncertain.any(axis=1))[0]:
+                mask = uncertain[row]
+                difference = weights_flat[mask] - input_data[start + row]
+                block[row, mask] = einsum('ij,ij->i', difference, difference)
+
+        maximum(0, distances_sq, out=distances_sq)
+        return sqrt(distances_sq, out=distances_sq)
 
     def quantization_error(self, data):
         """Returns the quantization error computed as the average
@@ -1226,6 +1272,36 @@ class TestMinisom(unittest.TestCase):
         assert_array_equal(som._distance_from_weights(data),
                            [[0., 16.], [16., 0.]])
 
+    def test_batch_euclidean_distance_with_large_offsets(self):
+        som = MiniSom(1, 4, 2, random_seed=1)
+        origin = array([1.e9, -1.e9])
+        som._weights[0, 0] = 0.
+        som._weights[0, 1:] = origin + array([[0., 0.], [3., 0.], [1., 0.]])
+        data = origin + array([[1., 0.], [3., 0.], [1., 2.]])
+        expected = [som.activate(sample).ravel().copy() for sample in data]
+        assert_array_almost_equal(som._distance_from_weights(data), expected)
+        assert_array_equal(som.quantization(data),
+                           [som._weights[som.winner(x)] for x in data])
+        assert som.quantization_error(data[:2]) == 0.
+
+        batch = zeros((20000, 2))
+        batch[-len(data):] = data
+        assert_array_almost_equal(
+            som._distance_from_weights(batch)[-len(data):], expected)
+
+    def test_batch_euclidean_ranks_nearly_equal_nonzero_distances(self):
+        som = MiniSom(1, 5, 2, random_seed=1)
+        offset = 1.e8
+        som._weights = array([[[0., 0.], [offset, 0.],
+                               [offset + 2., 0.], [offset + 1., 0.],
+                               [offset + 13., 0.]]])
+        sample = array([offset + .6, 10.])
+        assert som.winner(sample) == (0, 3)
+        assert_array_equal(som.quantization([sample]), [[offset + 1., 0.]])
+        assert som.topographic_error([sample]) == 1.
+        assert_array_almost_equal(som._distance_from_weights([sample]),
+                                  [som.activate(sample).ravel()])
+
     def test_quantization_error(self):
         assert self.som.quantization_error([[5], [2]]) == 0.0
         assert self.som.quantization_error([[4], [1]]) == 1.0
@@ -1240,6 +1316,12 @@ class TestMinisom(unittest.TestCase):
         self.som._weights[0, 0] = 14.
         assert self.som.topographic_error([[5]]) == 0.0
         assert self.som.topographic_error([[15]]) == 1.0
+
+    def test_topographic_error_with_large_offsets(self):
+        som = MiniSom(1, 3, 1, random_seed=1)
+        som._weights = 1.e9 + array([[[0.], [3.], [1.]]])
+        # The two closest neurons are at opposite ends of the map.
+        assert som.topographic_error([[1.e9 + 1.]]) == 1.
 
     def test_hexagonal_topographic_error(self):
         # 15 will have bmu_1 in (4, 4) and bmu_2 in (0, 0)
