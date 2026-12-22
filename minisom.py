@@ -464,6 +464,7 @@ class MiniSom(object):
 
     def _gaussian(self, c, sigma):
         """Returns a Gaussian centered in c."""
+        c = tuple(c)
         d = 2*sigma*sigma
         ax = exp(-power(self._xx-self._xx.T[c], 2)/d)
         ay = exp(-power(self._yy-self._yy.T[c], 2)/d)
@@ -471,6 +472,7 @@ class MiniSom(object):
 
     def _mexican_hat(self, c, sigma):
         """Mexican hat centered in c."""
+        c = tuple(c)
         p = power(self._xx-self._xx.T[c], 2) + power(self._yy-self._yy.T[c], 2)
         d = 2*sigma*sigma
         return (exp(-p/d)*(1-2/d*p)).T
@@ -1185,6 +1187,20 @@ class TestMinisom(unittest.TestCase):
         bubble = self.som._triangle((2, 2), 1)
         assert bubble[2, 2] == 1
         assert sum(sum(bubble)) == 1
+
+    def test_neighborhood_winner_types(self):
+        for x, y, win in [(3, 4, (1, 2)), (2, 2, (0, 1))]:
+            for name in ['gaussian', 'mexican_hat', 'bubble', 'triangle']:
+                som = MiniSom(x, y, 1, neighborhood_function=name)
+                expected = som.neighborhood(win, 1)
+                assert_array_equal(som.neighborhood(array(win), 1), expected)
+                assert_array_equal(som.neighborhood(list(win), 1), expected)
+
+        som_tuple = MiniSom(2, 2, 2, random_seed=1)
+        som_array = MiniSom(2, 2, 2, random_seed=1)
+        som_tuple.update(array([4, 2]), (0, 1), 0, 10)
+        som_array.update(array([4, 2]), array((0, 1)), 0, 10)
+        assert_array_equal(som_array._weights, som_tuple._weights)
 
     def test_win_map(self):
         winners = self.som.win_map([[5.0], [2.0]])
