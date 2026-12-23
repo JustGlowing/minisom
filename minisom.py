@@ -10,6 +10,7 @@ from warnings import warn
 from sys import stdout
 from time import time
 from datetime import timedelta
+from numbers import Integral
 import pickle
 import os
 
@@ -614,7 +615,7 @@ class MiniSom(object):
 
     def _check_fixed_points(self, fixed_points, data):
         for k in fixed_points.keys():
-            if not isinstance(k, int):
+            if not isinstance(k, Integral):
                 raise TypeError(f'fixed points indexes must ' +
                                 'be integers.')
             if k >= len(data) or k < 0:
@@ -1360,6 +1361,16 @@ class TestMinisom(unittest.TestCase):
             som.train(data, 10, fixed_points={-1: (0, 0)})
         with self.assertRaises(TypeError):
             som.train(data, 10, fixed_points={'oops': (0, 0)})
+        with self.assertRaises(TypeError):
+            som.train(data, 10, fixed_points={0.0: (0, 0)})
+
+    def test_train_fixed_points_numpy_index(self):
+        data = array([[4, 2], [3, 1]])
+        som_int = MiniSom(5, 5, 2, random_seed=1)
+        som_numpy = MiniSom(5, 5, 2, random_seed=1)
+        som_int.train(data, 10, fixed_points={0: (0, 0)})
+        som_numpy.train(data, 10, fixed_points={arange(1)[0]: (0, 0)})
+        assert_array_equal(som_numpy._weights, som_int._weights)
 
     def test_use_epochs_variables(self):
         len_data = 100000
