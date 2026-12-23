@@ -41,6 +41,21 @@ def _build_iteration_indexes(data_len, num_iterations,
     else:
         iterations = arange(num_iterations) % data_len
         if random_generator:
+            # Sample the partial pass from the whole dataset.
+            remainder = len(iterations) % data_len
+            if remainder:
+                if 10 * remainder < data_len:
+                    # RandomState.choice without replacement allocates
+                    # a full permutation, even for a handful of updates.
+                    selected = set()
+                    while len(selected) < remainder:
+                        size = remainder - len(selected)
+                        selected.update(random_generator.randint(
+                            data_len, size=size).tolist())
+                    iterations[-remainder:] = list(selected)
+                else:
+                    iterations[-remainder:] = random_generator.choice(
+                        data_len, remainder, replace=False)
             random_generator.shuffle(iterations)
     if verbose:
         return _wrap_index__in_verbose(iterations)
@@ -1327,6 +1342,32 @@ class TestMinisom(unittest.TestCase):
         q1 = som.quantization_error(data)
         som.train_batch(data, 10, verbose=True)
         assert q1 > som.quantization_error(data)
+
+    def test_random_partial_pass(self):
+        for n, steps in [(8, 3), (8, 11), (1000, 3)]:
+            with self.subTest(n=n, steps=steps):
+                rng = random.RandomState(1)
+                seen = set()
+                for _ in range(8):
+                    indexes = _build_iteration_indexes(
+                        n, steps, random_generator=rng)
+                    counts = Counter(indexes)
+                    # Exactly three distinct samples get one extra update.
+                    full = steps // n
+                    self.assertEqual(len(indexes), steps)
+                    self.assertEqual(sorted(counts[i] for i in range(n)),
+                                     [full] * (n-3) + [full+1] * 3)
+                    seen.update(i for i in counts if counts[i] > full)
+                self.assertTrue(any(i >= 3 for i in seen))
+
+    def test_random_numpy_iteration_count(self):
+        for dtype in ('uint32', 'int8'):
+            steps = array(3, dtype=dtype)[()]
+            indexes = _build_iteration_indexes(
+                1000, steps, random_generator=random.RandomState(1))
+            expected = _build_iteration_indexes(
+                1000, 3, random_generator=random.RandomState(1))
+            assert_array_equal(indexes, expected)
 
     def test_train_random(self):
         som = MiniSom(5, 5, 2, sigma=1.0, learning_rate=0.5, random_seed=1)
