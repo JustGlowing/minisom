@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-from distutils.core import setup
+from setuptools import setup
 
 description = 'Minimalistic implementation of the Self Organizing Maps (SOM)'
 keywords = ['machine learning', 'neural networks',
@@ -17,7 +17,7 @@ setup(name='MiniSom',
       include_package_data=True,
       license="MIT",
       py_modules=['minisom'],
-      requires=['numpy'],
+      install_requires=['numpy'],
       extras_require={'fast': ['numba']},
       url='https://github.com/JustGlowing/minisom',
       download_url='https://github.com/JustGlowing/minisom/archive/master.zip',
