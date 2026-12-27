@@ -686,10 +686,11 @@ class MiniSom(object):
 
         for t, iteration in enumerate(iterations):
             decay_rate = get_decay_rate(t, len(data))
-            self.update(data[iteration],
-                        fixed_points.get(iteration,
-                                         self.winner(data[iteration])),
-                        decay_rate, num_iteration)
+            if iteration in fixed_points:
+                win = fixed_points[iteration]
+            else:
+                win = self.winner(data[iteration])
+            self.update(data[iteration], win, decay_rate, num_iteration)
         if verbose:
             print('\n quantization error:', self.quantization_error(data))
 
@@ -1363,6 +1364,24 @@ class TestMinisom(unittest.TestCase):
             som.train(data, 10, fixed_points={'oops': (0, 0)})
         with self.assertRaises(TypeError):
             som.train(data, 10, fixed_points={0.0: (0, 0)})
+
+    def test_train_fixed_points_skips_activation(self):
+        activated = []
+
+        def distance(x, w):
+            activated.append(x[0])
+            return linalg.norm(x - w, axis=-1)
+
+        data = array([[4, 2], [3, 1]])
+        som = MiniSom(5, 5, 2, activation_distance=distance, random_seed=1)
+        som.train(data, 2, use_epochs=True, fixed_points={0: (0, 0)})
+        self.assertEqual(activated, [3, 3])
+
+        expected = MiniSom(5, 5, 2, random_seed=1)
+        for epoch in range(2):
+            expected.update(data[0], (0, 0), epoch, 2)
+            expected.update(data[1], expected.winner(data[1]), epoch, 2)
+        assert_array_equal(som.get_weights(), expected.get_weights())
 
     def test_train_fixed_points_numpy_index(self):
         data = array([[4, 2], [3, 1]])
