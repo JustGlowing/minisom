@@ -742,7 +742,7 @@ class MiniSom(object):
         num_iteration : int
             Maximum number of iterations.
         verbose : bool (default=False)
-            If True, the quantization error is printed at each iteration.
+            If True, the quantization error is printed once after training.
         """
         self._check_iteration_number(num_iteration)
         self._check_input_len(data)
@@ -812,7 +812,7 @@ class MiniSom(object):
         num_iteration : int
             Maximum number of iterations.
         verbose : bool (default=False)
-            If True, the quantization error is printed at each iteration.
+            If True, the quantization error is printed once after training.
         """
         if not _NUMBA_AVAILABLE:
             raise ImportError(
