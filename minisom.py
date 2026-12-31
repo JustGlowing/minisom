@@ -1005,14 +1005,11 @@ class MiniSom(object):
     def _topographic_error_hexagonal(self, data):
         """Return the topographic error for hexagonal grid"""
         b2mu_inds = argsort(self._distance_from_weights(data), axis=1)[:, :2]
-        b2mu_coords = [[self._get_euclidean_coordinates_from_index(bmu[0]),
-                        self._get_euclidean_coordinates_from_index(bmu[1])]
-                       for bmu in b2mu_inds]
-        b2mu_coords = array(b2mu_coords)
-        b2mu_neighbors = [isclose(1, norm(bmu1 - bmu2))
-                          for bmu1, bmu2 in b2mu_coords]
-        te = 1 - mean(b2mu_neighbors)
-        return te
+        # Look up both winners on the staggered grid for all samples.
+        coords = unravel_index(b2mu_inds, self._weights.shape[:2])
+        x, y = self.convert_map_to_euclidean(coords)
+        distances = sqrt(diff(x)**2 + diff(y)**2)
+        return 1 - mean(isclose(1, distances))
 
     def _topographic_error_rectangular(self, data):
         """Return the topographic error for rectangular grid"""
@@ -1024,15 +1021,6 @@ class MiniSom(object):
         dxdy = hstack([diff(b2mu_x), diff(b2mu_y)])
         distance = norm(dxdy, axis=1)
         return (distance > t).mean()
-
-    def _get_euclidean_coordinates_from_index(self, index):
-        """Returns the Euclidean coordinated of a neuron using its
-        index as the input"""
-        if index < 0:
-            return (-1, -1)
-        y = self._weights.shape[1]
-        coords = self.convert_map_to_euclidean((int(index/y), index % y))
-        return coords
 
     def win_map(self, data, return_indices=False):
         """Returns a dictionary wm where wm[(i,j)] is a list with:
@@ -1254,6 +1242,16 @@ class TestMinisom(unittest.TestCase):
 
         assert self.hex_som.topographic_error([[10]]) == 0.0
         assert self.hex_som.topographic_error([[15]]) == 1.0
+
+    def test_hexagonal_topographic_error_batch(self):
+        som = MiniSom(2, 3, 1, topology='hexagonal')
+        som._weights = array([[[0.], [11.], [20.]],
+                              [[30.], [1.], [10.]]])
+        # Both pairs are diagonal in array coordinates, but only the
+        # second pair is adjacent on the staggered grid.
+        assert som.topographic_error([[0.]]) == 1.
+        assert som.topographic_error([[10.]]) == 0.
+        assert som.topographic_error([[0.], [10.]]) == .5
 
     def test_quantization(self):
         q = self.som.quantization(array([[4], [2]]))
