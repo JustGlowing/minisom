@@ -953,6 +953,11 @@ class MiniSom(object):
                           for x in array(data)])
         input_data = array(data, dtype=float64)
         weights_flat = self._weights.reshape(-1, self._weights.shape[2])
+        # distances don't depend on the origin, moving it to one of the
+        # weights avoids squaring large values when the data is far from 0.
+        origin = weights_flat[0]
+        input_data = input_data - origin
+        weights_flat = weights_flat - origin
         input_data_sq = power(input_data, 2).sum(axis=1, keepdims=True)
         weights_flat_sq = power(weights_flat, 2).sum(axis=1, keepdims=True)
         cross_term = dot(input_data, weights_flat.T)
@@ -1226,6 +1231,16 @@ class TestMinisom(unittest.TestCase):
         data = array([[16], [32]], dtype='uint8')
         assert_array_equal(som._distance_from_weights(data),
                            [[0., 16.], [16., 0.]])
+
+    def test_distance_from_weights_large_offset(self):
+        # moving data and weights together must not change the distances
+        offset = 1.7e9
+        som = MiniSom(1, 3, 2)
+        som._weights = array([[[0., 0.], [3., 4.], [6., 8.]]]) + offset
+        data = array([[0., 0.], [3., 4.], [6., 8.]]) + offset
+        assert_array_almost_equal(som._distance_from_weights(data),
+                                  [[0., 5., 10.], [5., 0., 5.], [10., 5., 0.]])
+        assert som.quantization_error(data) == 0.0
 
     def test_quantization_error(self):
         assert self.som.quantization_error([[5], [2]]) == 0.0
