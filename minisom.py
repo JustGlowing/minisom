@@ -908,17 +908,20 @@ class MiniSom(object):
             ii = [[1, 1, 1, 0, -1, 0], [0, 1, 0, -1, -1, -1]]
             jj = [[1, 0, -1, -1, 0, 1], [1, 0, -1, -1, 0, 1]]
 
-        for x in range(self._weights.shape[0]):
-            for y in range(self._weights.shape[1]):
-                w_2 = self._weights[x, y]
-                # only used on hexagonal topology, True for the rows
-                # shifted by half a cell in _xx (counted from the last row)
-                e = (self._weights.shape[1] - 1 - y) % 2 == 0
-                for k, (i, j) in enumerate(zip(ii[e], jj[e])):
-                    if (x+i >= 0 and x+i < self._weights.shape[0] and
-                            y+j >= 0 and y+j < self._weights.shape[1]):
-                        w_1 = self._weights[x+i, y+j]
-                        um[x, y, k] = fast_norm(w_2-w_1)
+        # Neurons with the same y coordinate share the neighbor offsets.
+        # Compare each pair of overlapping strips in a single operation,
+        # keeping the difference array to at most one strip of weights.
+        width, height = self._weights.shape[:2]
+        weights = self._weights.reshape(width, height, -1)
+        for y in range(height):
+            e = (height - 1 - y) % 2 == 0
+            for k, (i, j) in enumerate(zip(ii[e], jj[e])):
+                if 0 <= y + j < height:
+                    start = 1 if i < 0 else 0
+                    stop = width - 1 if i > 0 else width
+                    current = weights[start:stop, y]
+                    neighbor = weights[start+i:stop+i, y+j]
+                    um[start:stop, y, k] = norm(current - neighbor, axis=1)
 
         if scaling == 'mean':
             um = nanmean(um, axis=2)
@@ -1444,6 +1447,26 @@ class TestMinisom(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             som.distance_map(scaling='puppies')
+
+    def test_distance_map_neighbors(self):
+        for topology in ('rectangular', 'hexagonal'):
+            for x, y in [(1, 4), (5, 1), (3, 4), (4, 5)]:
+                som = MiniSom(x, y, 3, topology=topology, random_seed=42)
+                coords = array(som.get_euclidean_coordinates())
+                weights = som.get_weights()
+                sums, means = zeros((x, y)), zeros((x, y))
+                for i in range(x):
+                    for j in range(y):
+                        delta = coords - coords[:, i, j, None, None]
+                        distance = norm(delta, axis=0)
+                        # Includes diagonals on rectangular maps, but
+                        # excludes second-ring neighbors on hexagonal maps.
+                        adjacent = (distance > 0) & (distance < 1.5)
+                        d = norm(weights[adjacent] - weights[i, j], axis=1)
+                        sums[i, j], means[i, j] = d.sum(), d.mean()
+                for scaling, expected in [('mean', means), ('sum', sums)]:
+                    assert_array_almost_equal(som.distance_map(scaling),
+                                              expected / expected.max())
 
     def test_distance_map_identical_weights(self):
         for topology in ['rectangular', 'hexagonal']:
